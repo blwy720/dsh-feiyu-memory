@@ -1,5 +1,6 @@
 # 安装仅添加默认关闭的插件行，不打开记忆目录，也不采集任何会话。
 # 启用前填写专属目录和实例。profile 模式共享主会话，排除子代理；手机另用独立目录。
+# 插件管理 → 肥鱼记忆 → 配置，可查看各项的用途、默认值和适用条件。
 - insert:
     - id: feiyu-memory
       name: dsh-feiyu-memory
@@ -14,8 +15,42 @@
         coreMaxChars: 2400
         preferenceMaxChars: 1600
         recentTurnMaxChars: 8000
+        # interactive 模式的新主会话首轮可衔接上次对话。以下分别限制分钟、正文轮、指针行和总字数。
+        sessionBridge: false
+        sessionBridgeMaxGapMinutes: 60
+        sessionBridgeMaxRounds: 5
+        sessionBridgeMaxPointers: 10
+        sessionBridgeMaxChars: 4000
         toolMode: compact
+        # static 在启动时注册全部可用记忆工具，dynamic 按工具模式注册。
+        toolRegistration: dynamic
         autoRecall: true
+        # v2 结合词频和得分门槛筛选相关候选。
+        recallEngine: v1
+        # v2 的分层与生僻词直达均校准未通过，保留供研究，不建议开。
+        recallTiers: false
+        recallRareTerms: false
+        # 开启后主动检索也会返回她当前有效的经历名和体会。
+        searchEpisodeNotes: false
+        # context 使用宿主运行时上下文传递变化的记忆线索。
+        recallChannel: section
+        # reviewRelief 开启后，可免审工具输出和符合条件的短寒暄。
+        reviewRelief: false
+        # on_request 允许手动回看，first_turn 在 interactive 模式的新主会话首个真人轮主动展示一页。
+        reviewDream: on_request
+        smalltalkReplyMax: 80
+        # 本地记录召回诊断计数，省略查询词和记忆正文。
+        recallDiagnostics: false
+        # 零正文时提示先搜，区分正文、指针并补报上一轮计数。
+        recallNudge: false
+        # v2 自动召回可根据已知名称或上下文中未解决的指代补充检索线索。
+        recallGapSignals: false
+        # v2 的 skeleton 按人、事、感受、经验组织线索。以下四项均为字数上限，范围 1–8000。
+        recallAssembly: classic
+        skeletonCoreMaxChars: 600
+        skeletonPreferenceMaxChars: 400
+        skeletonExcerptChars: 160
+        skeletonMaxChars: 900
         recallLimit: 5
         recallMaxChars: 2400
         backupEnabled: false

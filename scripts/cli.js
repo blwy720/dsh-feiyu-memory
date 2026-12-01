@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { readFileSync, existsSync, lstatSync } from 'node:fs';
+import { readFileSync, existsSync, lstatSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import manifest from '../package.json' with { type: 'json' };
 import { MemoryStore } from '../lib/store.js';
 import { createTools } from '../lib/tools.js';
 import { buildWake, generateDay, runSlide, rebuildDerived } from '../lib/lifecycle.js';
 import { exportBackup, restoreBackup, verifyBackup, readBackupStatus, createBackupScheduler } from '../lib/backup.js';
 import { sensitiveInventory } from '../lib/redaction.js';
+import { instant, localDayStart } from '../lib/retrieval.js';
+import { archiveReview, previewReviewArchive } from '../lib/review-relief.js';
 
-const help = `肥鱼记忆 v0.6.1（Node 24+，零运行时依赖；schema 7、字典 v6）
+const help = `肥鱼记忆 v${manifest.version}（Node 24+，零运行时依赖；schema 7、字典 v6）
 用法：node scripts/cli.js <命令> --data <专属目录> --instance <身份ID> [选项]
 
 init                   创建身份绑定的数据目录
@@ -26,6 +31,8 @@ prepare --input 文件|- 写前来源定位、相关旧记忆及同名实体候�
 manage --input 文件|-  D经验、复核、事项线、合并/撤销、进度及日报；参数见工具与经验池文档
 write --input 文件|-   写入 A2 的 memory/doing/entity/relation（带明确来源）
 review-queue           查看满七天的待自审查原文指针；--limit/--cursor；旧--offset兼容
+review-archive --before 日期 [--apply]  默认只显示归档条数和轮数。截止日按库时区零点，也可传带时区的 ISO 时间；不含截止时刻。
+review-archive --restore --request-id ID  恢复该批次；归档时可指定 --request-id 实现重放。
 review-request --input 文件|-  登记重要事件提前审查；不自动生成提纯内容
 self-review --input 文件|-  提交提炼或明确略过理由（不会批准删除原文）
 self-review --action history  查看自审查、A3归档、C关系网与喜好决策；--id/--limit/--offset
@@ -36,7 +43,7 @@ a3-read --id ID        分页读取 A3 与父 A2 短摘要和原文指针
 a2-review-queue        查看满30天的 A2 待清理审查条目；--limit/--cursor；旧--offset兼容
 a2-review --input 文件|- 明确逐条审查为 archived/discard；不会生成A3或删除原文
 a2-cleanup [--apply]   预览/执行到期且已批准的 A2 活动池清理；版本历史与原文保留
-purge-a2 --input 文件|- [--apply]  管理员预览/释放已到期、已审且退出活动池的精确A2正文
+purge-a2 --input 文件|- [--apply]  管理员预览/释放已到期、已审且退出活动池的指定版本 A2 正文，保留全部来源原话
 core --input 文件|-    晋升或撤销 C 关系网节点/边
 core-write --input 文件|-  自主记录C节点/有向关系，推断须注明依据及不确定性
 correct --input 文件|-  登记有原文依据的更正、争议或状态变化，关联下游待复核
@@ -118,6 +125,89 @@ function privacyAudit({ dataDir, expectedInstanceId }) {
   } finally { db.close(); }
 }
 
+function archiveFileStamps(files) {
+  return files.map(file => {
+    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return null;
+    if (!stat.isFile()) throw new Error('归档只接受普通数据库文件');
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+  });
+}
+
+function readArchiveDatabase(file, inspect) {
+  const files = [file, file + '-wal', file + '-journal'];
+  const before = archiveFileStamps(files);
+  if (!before[0]) throw new Error('归档需要已存在的 memory.sqlite');
+  let temp, db;
+  try {
+    let uri = pathToFileURL(file).href + '?immutable=1';
+    if (before[1] || before[2]) {
+      // SQLite readOnly can dirty the live SHM. Rebuild its read marks in a
+      // private copy so committed WAL frames count without touching the source.
+      temp = mkdtempSync(join(tmpdir(), 'feiyu-review-archive-'));
+      const snapshot = join(temp, 'memory.sqlite');
+      for (const [i, suffix] of ['', '-wal', '-journal'].entries()) {
+        if (before[i]) copyFileSync(files[i], snapshot + suffix);
+      }
+      uri = snapshot;
+    }
+    db = new DatabaseSync(uri, { readOnly: true });
+    db.exec('PRAGMA query_only=ON; BEGIN');
+    const result = inspect(db);
+    if (JSON.stringify(archiveFileStamps(files)) !== JSON.stringify(before)) {
+      throw new Error('预览期间源库发生变动，请稍后重试');
+    }
+    return result;
+  } finally {
+    try { db?.close(); }
+    finally { if (temp) rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); }
+  }
+}
+
+function archiveIdentity(db, options) {
+  let identity;
+  try {
+    identity = JSON.parse(db.prepare("SELECT value FROM meta WHERE key='identity'").get().value);
+  } catch { throw new Error('归档需要已有的有效记忆库身份'); }
+  if (identity?.schema !== 7 || identity.instanceId !== options.instance || !identity.timezone ||
+      options.timezone !== undefined && options.timezone !== identity.timezone) {
+    throw new Error('归档要求实例身份、时区匹配且 schema 为 7');
+  }
+  return identity;
+}
+
+function reviewArchive(options) {
+  const allowed = new Set(['data', 'instance', 'timezone', 'before', 'apply', 'restore', 'request-id']);
+  if (Object.keys(options).some(key => !allowed.has(key))) throw new Error('归档参数无效，请查看 --help');
+  const requestId = options['request-id'];
+  if (options.restore) {
+    if (options.apply || options.before !== undefined || !requestId?.trim()) throw new Error('恢复需要 --restore --request-id，不能同时指定 --before 或 --apply');
+  } else if (!options.before || (requestId !== undefined && (!options.apply || !requestId.trim()))) {
+    throw new Error('归档预览需要 --before，指定 --request-id 还需要 --apply');
+  }
+  const file = join(resolve(options.data), 'memory.sqlite');
+  function cutoff(timezone) {
+    const ms = /^\d{4}-\d{2}-\d{2}$/u.test(options.before)
+      ? localDayStart(options.before, timezone) : instant(options.before, '--before');
+    return new Date(ms).toISOString();
+  }
+  if (!options.apply && !options.restore) {
+    return readArchiveDatabase(file, db => {
+      const { timezone } = archiveIdentity(db, options);
+      const { rawCount, turnCount } = previewReviewArchive(db, cutoff(timezone));
+      return { rawCount, turnCount };
+    });
+  }
+  if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('归档需要已存在的普通 memory.sqlite');
+  // mode=rw also prevents creating a fresh store if the file disappears.
+  const db = new DatabaseSync(pathToFileURL(file).href + '?mode=rw');
+  try {
+    const { timezone } = archiveIdentity(db, options);
+    const action = options.restore ? { restore: true, requestId } : { before: cutoff(timezone), requestId };
+    return archiveReview({ db, timezone, reviewRelief: true, now: () => new Date().toISOString() }, action);
+  } finally { db.close(); }
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let store;
   try {
@@ -135,6 +225,7 @@ export async function main(argv = process.argv.slice(2)) {
         limit: { type: 'string' }, offset: { type: 'string' },
         cursor: { type: 'string' }, view: { type: 'string' }, fields: { type: 'string' }, fuzzy: { type: 'boolean' },
         'version-number': { type: 'string' }, apply: { type: 'boolean', default: false },
+        before: { type: 'string' }, restore: { type: 'boolean' }, 'request-id': { type: 'string' },
         'evidence-offset': { type: 'string' }, 'evidence-limit': { type: 'string' },
         'source-offset': { type: 'string' }, 'source-limit': { type: 'string' },
         'coverage-offset': { type: 'string' }, 'coverage-limit': { type: 'string' },
@@ -145,11 +236,18 @@ export async function main(argv = process.argv.slice(2)) {
       }
     });
     if (v.help || positionals.length === 0 && !v.version) { console.log(help); return; }
-    if (v.version) { console.log('0.6.1'); return; }
+    if (v.version) { console.log(manifest.version); return; }
     const command = positionals[0];
-    const commands = ['init','append','search','read','list','fetch','prepare','manage','privacy-audit','write','review-queue','review-request','self-review','a3-write','a3-list','a3-read','a2-review-queue','a2-review','a2-cleanup','purge-a2','core','core-write','correct','preference','b2-write','b2-cleanup','graph','day-end','wake','slide','review','audit','dict','rebuild','doctor','export','import','restore','verify-backup','backup-status','backup-check'];
+    const commands = ['init','append','search','read','list','fetch','prepare','manage','privacy-audit','write','review-queue','review-archive','review-request','self-review','a3-write','a3-list','a3-read','a2-review-queue','a2-review','a2-cleanup','purge-a2','core','core-write','correct','preference','b2-write','b2-cleanup','graph','day-end','wake','slide','review','audit','dict','rebuild','doctor','export','import','restore','verify-backup','backup-status','backup-check'];
     if (positionals.length !== 1 || !commands.includes(command)) throw new Error(`未知命令：${positionals.join(' ')}；使用 --help`);
     if (!['import','restore','verify-backup','backup-status','privacy-audit'].includes(command) && (!v.data || !v.instance)) throw new Error('必须显式提供 --data 与 --instance，避免混用不同实例的记忆。');
+    if (command === 'review-archive') {
+      console.log(JSON.stringify(reviewArchive(v)));
+      return;
+    }
+    if (v.before !== undefined || v.restore !== undefined || v['request-id'] !== undefined) {
+      throw new Error('--before、--restore 和 --request-id 仅供 review-archive 使用');
+    }
     if (command === 'privacy-audit') {
       if (v.apply || v.input || v.file || v.target || v['backup-dir']) throw new Error('privacy-audit只读扫描--data中的现存数据库，不接受修改、备份或输入文件选项');
       console.log(JSON.stringify(privacyAudit({ dataDir: v.data, expectedInstanceId: v.instance }), null, 2));
@@ -251,7 +349,7 @@ export async function main(argv = process.argv.slice(2)) {
       case 'audit': result = store.audit(); store.flush(); break;
       case 'dict': result = api.memory_dict(); break;
       case 'rebuild': result = {ok:true,...rebuildDerived(store)}; break;
-      case 'doctor': result = {moduleVersion:'0.6.1',schema:store.metadata().schema,dictVersion:'v6',node:process.version,platform:process.platform,sqlite:'available',instanceId:store.instanceId,dataDir:store.dataDir,timezone:store.timezone,encrypted:false,hostInstalledByThisCommand:false}; break;
+      case 'doctor': result = {moduleVersion:manifest.version,schema:store.metadata().schema,dictVersion:'v6',node:process.version,platform:process.platform,sqlite:'available',instanceId:store.instanceId,dataDir:store.dataDir,timezone:store.timezone,encrypted:false,hostInstalledByThisCommand:false}; break;
     }
     if (['init','append','write','a3-write','a2-review','a2-cleanup','core','preference','b2-write','b2-cleanup','day-end','slide','review','audit','rebuild','doctor'].includes(command) || command === 'self-review' && v.action !== 'history') {
       result = Array.isArray(result)

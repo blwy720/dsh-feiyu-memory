@@ -1,6 +1,6 @@
 {
   "name": "dsh-feiyu-memory",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "description": "肥鱼记忆：主动召回、D经验池、跨会话事项线与电脑／手机备份",
   "type": "module",
   "main": "./lib/index.js",
@@ -14,13 +14,28 @@
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "bin": { "feiyu-memory": "./scripts/cli.js" },
-  "files": ["lib", "scripts", "data/dict", "docs", "examples", "README.md", "CHANGELOG.md", "cordis.patch.yml"],
+  "files": [
+    "lib/*.js", "lib/build-info.json",
+    "scripts/benchmark.js", "scripts/check.js", "scripts/cli.js",
+    "scripts/day-end.ps1", "scripts/day-end.sh", "scripts/slide.ps1", "scripts/slide.sh",
+    "data/dict/v1.md", "data/dict/v2.md", "data/dict/v3.md",
+    "data/dict/v4.md", "data/dict/v5.md", "data/dict/v6.md",
+    "docs/acceptance.md", "docs/benchmark.json", "docs/host-compatibility.md",
+    "docs/viewer-api.md", "docs/安装与导入.md", "docs/工具与经验池.md",
+    "examples/a2-review.json", "examples/a3.json", "examples/b2.json",
+    "examples/core-entity.json", "examples/core-relation.json", "examples/correction.json",
+    "examples/doing.json", "examples/memory.json", "examples/preference-neighbor.json",
+    "examples/preference-self.json", "examples/purge-a2.json", "examples/raw.json",
+    "examples/review-request.json", "examples/self-review.json",
+    "README.md", "CHANGELOG.md", "cordis.patch.yml"
+  ],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-renderer"] }
   },
   "engines": { "node": ">=24.0.0" },
   "scripts": {
+    "test": "node --test",
     "check": "node scripts/check.js",
     "benchmark": "node scripts/benchmark.js"
   },
