@@ -1,5 +1,11 @@
 # 肥鱼记忆模块 v0.8.0
 
+> 🧪 **v0.8.1-rc.1 测试版现已发布** · 稳定版仍为 [v0.8.0](https://github.com/blwy720/dsh-feiyu-memory/releases/tag/v0.8.0)
+>
+> 肥鱼可以根据对话推测人物关系，保留不确定之处，也可以在做梦时写下回想、起个标题，日后按标题找回。常见工具错误会附上处理建议。本版还修复了 DSH 0.3.0-rc.1 写入系统消息时的序列化错误。
+>
+> [下载测试版](https://github.com/blwy720/dsh-feiyu-memory/releases/tag/v0.8.1-rc.1) · [反馈问题](https://github.com/blwy720/dsh-feiyu-memory/issues/new) · 反馈时请注明版本，隐去私聊内容和密钥。
+
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-blue)](https://polyformproject.org/licenses/noncommercial/1.0.0)
 
 供 DSH 使用的独立记忆插件，使用 Node.js 24+ 的 `node:sqlite`，没有 npm 运行时依赖。Windows 和 Android 使用同一套代码；各设备默认使用独立的数据目录与身份，不自动同步、合并记忆。
